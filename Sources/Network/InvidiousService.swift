@@ -25,7 +25,7 @@ final class InvidiousService {
     private init() {
         let config = URLSessionConfiguration.default
         config.timeoutIntervalForRequest = 8.0
-        config.timeoutIntervalForResource = 12.0
+        config.timeoutIntervalForResource = 40.0
         config.httpAdditionalHeaders = [
             "User-Agent": "Mozilla/5.0 (iPad; CPU OS 10_3_3 like Mac OS X) AppleWebKit/603.3.8 (KHTML, like Gecko) Mobile/14G60",
             "Accept": "application/json"
@@ -184,11 +184,12 @@ final class InvidiousService {
                                            instanceQueue: [String],
                                            lastError: Error? = nil,
                                            cache: Bool = false,
+                                           timeout: TimeInterval = 8,
                                            completion: @escaping (Result<T, Error>) -> Void) {
         guard let base = instanceQueue.first else {
             var message = "Tất cả máy chủ Invidious đều không phản hồi. Vui lòng đổi URL trong tab Bạn -> Cài đặt."
             if let last = lastError {
-                message += "\nLỗi cuối: " + last.localizedDescription
+                message += "\nChi tiết:\n" + last.localizedDescription
             }
             let err = NSError(domain: "InvidiousService", code: -1001,
                               userInfo: [NSLocalizedDescriptionKey: message])
@@ -200,17 +201,23 @@ final class InvidiousService {
 
         guard let url = URL(string: base + pathAndQuery) else {
             let err = failure(base: base, reason: "URL không hợp lệ")
-            requestJSON(pathAndQuery: pathAndQuery, instanceQueue: remaining, lastError: err, cache: cache, completion: completion)
+            requestJSON(pathAndQuery: pathAndQuery, instanceQueue: remaining, lastError: err, cache: cache, timeout: timeout, completion: completion)
             return
         }
 
-        let task = session.dataTask(with: url) { [weak self] data, response, error in
+        var request = URLRequest(url: url)
+        request.timeoutInterval = timeout
+
+        let task = session.dataTask(with: request) { [weak self] data, response, error in
             guard let self = self else { return }
 
             func tryNext(_ reason: String) {
                 self.markFailure(base: base)
-                let err = self.failure(base: base, reason: reason)
-                self.requestJSON(pathAndQuery: pathAndQuery, instanceQueue: remaining, lastError: err, cache: cache, completion: completion)
+                let newErr = self.failure(base: base, reason: reason)
+                let previous = lastError.map { $0.localizedDescription + "\n" } ?? ""
+                let err = NSError(domain: "InvidiousService", code: -2,
+                                  userInfo: [NSLocalizedDescriptionKey: previous + newErr.localizedDescription])
+                self.requestJSON(pathAndQuery: pathAndQuery, instanceQueue: remaining, lastError: err, cache: cache, timeout: timeout, completion: completion)
             }
 
             if let error = error {
@@ -291,8 +298,10 @@ final class InvidiousService {
 
     func fetchVideoDetail(videoId: String, completion: @escaping (Result<VideoDetailResponse, Error>) -> Void) {
         let id = InvidiousService.encodePathComponent(videoId)
-        let path = "/api/v1/videos/\(id)?region=VN"
-        requestJSON(pathAndQuery: path, instanceQueue: orderedInstances(), completion: completion)
+        // local=true: instance làm proxy cho link stream (link gốc của YouTube bị khoá theo IP của instance)
+        let path = "/api/v1/videos/\(id)?region=VN&local=true"
+        // Lấy chi tiết video (kèm link proxy) thường mất lâu hơn các API khác nên cho 20 giây mỗi máy chủ.
+        requestJSON(pathAndQuery: path, instanceQueue: orderedInstances(), timeout: 20, completion: completion)
     }
 
     // MARK: - Local History & Saved Videos
