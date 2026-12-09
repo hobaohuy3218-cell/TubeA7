@@ -99,7 +99,7 @@ final class PlayerViewController: UIViewController, UITableViewDataSource, UITab
             playerViewController.view.bottomAnchor.constraint(equalTo: playerContainer.bottomAnchor)
         ])
 
-        // WKWebView dự phòng khi Invidious lỗi/chặn
+        // WKWebView du phong khi Invidious loi/chan
         let webConfig = WKWebViewConfiguration()
         webConfig.allowsInlineMediaPlayback = true
         if #available(iOS 10.0, *) {
@@ -408,7 +408,6 @@ final class PlayerViewController: UIViewController, UITableViewDataSource, UITab
                 self.parseStreamsAndPlay(detail: detail)
 
             case .failure:
-                // Khi mọi máy chủ Invidious lỗi/chặn, chuyển sang nhúng YouTube trực tiếp
                 self.loadEmbedFallback(videoId: self.initialVideo.videoId)
             }
         }
@@ -421,10 +420,5 @@ final class PlayerViewController: UIViewController, UITableViewDataSource, UITab
         playerViewController.view.isHidden = true
         webView.isHidden = false
 
-        let html = """
-        <!DOCTYPE html>
-        <html>
-        <head>
-        <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-        <style>
-            html, body { margin: 0; padding: 0; width: 100%; height: 100%; background-color: #000; overflo
+        let embedURL = "https://www.youtube.com/embed/" + videoId + "?playsinline=1&autoplay=1&rel=0&modestbranding=1"
+        let html = "<!DOCTYPE html><html><head><meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no\"><style>html,body{margin:0;padding:0;width:100%;height:100%;background:#000;overflow:hidden}iframe{position:absolute;top:0;left:0;
