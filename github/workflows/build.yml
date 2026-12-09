@@ -1,0 +1,52 @@
+name: Build TubeA7 IPA (iOS 10 arm64)
+
+on:
+  push:
+    branches:
+      - main
+      - master
+      - "**"
+  workflow_dispatch:
+
+jobs:
+  build-ipa:
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate --spec project.yml
+
+      - name: Build unsigned app for arm64
+        run: |
+          xcodebuild \
+            -project TubeA7.xcodeproj \
+            -scheme TubeA7 \
+            -configuration Release \
+            -sdk iphoneos \
+            -arch arm64 \
+            ONLY_ACTIVE_ARCH=YES \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            build \
+            SYMROOT=$(pwd)/build
+
+      - name: Package into unsigned .ipa
+        run: |
+          APP_PATH=$(find $(pwd)/build/Release-iphoneos -name "TubeA7.app" -type d | head -n 1)
+          echo "Found app at: $APP_PATH"
+          mkdir -p build/ipa/Payload
+          cp -R "$APP_PATH" build/ipa/Payload/
+          cd build/ipa
+          zip -qry TubeA7-iOS10-arm64-unsigned.ipa Payload
+
+      - name: Upload .ipa Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TubeA7-iOS10-arm64-unsigned
+          path: build/ipa/TubeA7-iOS10-arm64-unsigned.ipa
