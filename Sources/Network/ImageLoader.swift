@@ -20,7 +20,7 @@ final class ImageLoader {
         config.requestCachePolicy = .returnCacheDataElseLoad
         config.urlCache = URLCache(memoryCapacity: 10 * 1024 * 1024, diskCapacity: 60 * 1024 * 1024, diskPath: "tubea7_img_cache")
         config.timeoutIntervalForRequest = 12
-        self.session = URLSession(configuration: config)
+        self.session = URLSession(configuration: config, delegate: LegacyTLSHandler.shared, delegateQueue: nil)
 
         NotificationCenter.default.addObserver(
             self,
@@ -38,8 +38,11 @@ final class ImageLoader {
         cache.removeAllObjects()
     }
 
+    /// Trả về token để huỷ khi cell bị tái sử dụng. Nếu ảnh có sẵn trong cache,
+    /// completion được gọi ngay và token là nil.
+    @discardableResult
     func loadImage(from urlString: String?, targetSize: CGSize? = nil, completion: @escaping (UIImage?) -> Void) -> String? {
-        guard let rawUrl = urlString, !rawUrl.isEmpty else {
+        guard let rawUrl = urlString?.trimmingCharacters(in: .whitespacesAndNewlines), !rawUrl.isEmpty else {
             completion(nil)
             return nil
         }
@@ -65,19 +68,30 @@ final class ImageLoader {
         }
 
         let token = UUID().uuidString
-        let task = session.dataTask(with: url) { [weak self] data, _, error in
-            defer {
-                self?.lock.lock()
-                self?.runningTasks.removeValue(forKey: token)
-                self?.lock.unlock()
+        let task = session.dataTask(with: url) { [weak self] data, response, error in
+            guard let self = self else { return }
+
+            self.lock.lock()
+            self.runningTasks.removeValue(forKey: token)
+            self.lock.unlock()
+
+            // Task bị huỷ (cell đã được dùng lại): không gọi completion
+            // để tránh ghi đè ảnh mới bằng nil.
+            if let nsError = error as NSError?, nsError.code == NSURLErrorCancelled {
+                return
             }
 
-            guard let self = self, error == nil, let data = data, let rawImage = UIImage(data: data) else {
+            if let http = response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
                 DispatchQueue.main.async { completion(nil) }
                 return
             }
 
-            // Downsample ảnh ngay trên background thread để giảm memory footprint
+            guard error == nil, let data = data, let rawImage = UIImage(data: data) else {
+                DispatchQueue.main.async { completion(nil) }
+                return
+            }
+
+            // Downsample ngay trên luồng nền để giảm memory footprint
             let processedImage = self.downsample(image: rawImage, to: targetSize)
             let cost = Int(processedImage.size.width * processedImage.size.height * 4)
             self.cache.setObject(processedImage, forKey: cacheKey, cost: cost)
