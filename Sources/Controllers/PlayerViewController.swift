@@ -1,6 +1,7 @@
 import UIKit
 import AVKit
 import AVFoundation
+import WebKit
 
 final class PlayerViewController: UIViewController, UITableViewDataSource, UITableViewDelegate {
 
@@ -12,6 +13,8 @@ final class PlayerViewController: UIViewController, UITableViewDataSource, UITab
     private let playerContainer = UIView()
     private let playerViewController = AVPlayerViewController()
     private var player: AVPlayer?
+    private var webView: WKWebView!
+    private var isUsingEmbedFallback: Bool = false
     private let closeButton = UIButton(type: .system)
     private let loadingIndicator = UIActivityIndicatorView(style: .whiteLarge)
 
@@ -94,6 +97,30 @@ final class PlayerViewController: UIViewController, UITableViewDataSource, UITab
             playerViewController.view.leadingAnchor.constraint(equalTo: playerContainer.leadingAnchor),
             playerViewController.view.trailingAnchor.constraint(equalTo: playerContainer.trailingAnchor),
             playerViewController.view.bottomAnchor.constraint(equalTo: playerContainer.bottomAnchor)
+        ])
+
+        // WKWebView dự phòng khi Invidious lỗi/chặn
+        let webConfig = WKWebViewConfiguration()
+        webConfig.allowsInlineMediaPlayback = true
+        if #available(iOS 10.0, *) {
+            webConfig.mediaTypesRequiringUserActionForPlayback = []
+        } else {
+            webConfig.requiresUserActionForMediaPlayback = false
+        }
+
+        webView = WKWebView(frame: .zero, configuration: webConfig)
+        webView.translatesAutoresizingMaskIntoConstraints = false
+        webView.backgroundColor = .black
+        webView.isOpaque = false
+        webView.scrollView.isScrollEnabled = false
+        webView.isHidden = true
+        playerContainer.addSubview(webView)
+
+        NSLayoutConstraint.activate([
+            webView.topAnchor.constraint(equalTo: playerContainer.topAnchor),
+            webView.leadingAnchor.constraint(equalTo: playerContainer.leadingAnchor),
+            webView.trailingAnchor.constraint(equalTo: playerContainer.trailingAnchor),
+            webView.bottomAnchor.constraint(equalTo: playerContainer.bottomAnchor)
         ])
 
         loadingIndicator.translatesAutoresizingMaskIntoConstraints = false
@@ -265,7 +292,6 @@ final class PlayerViewController: UIViewController, UITableViewDataSource, UITab
         let isLandscape = size.width > size.height
 
         if isLandscape {
-            // Chia 2 cột: Cột trái 62% chứa Player 16:9 + Info + Nút chọn độ phân giải; Cột phải 38% chứa Danh sách đề xuất
             activeLayoutConstraints = [
                 playerContainer.topAnchor.constraint(equalTo: topLayoutGuide.bottomAnchor),
                 playerContainer.leadingAnchor.constraint(equalTo: view.leadingAnchor),
@@ -283,7 +309,6 @@ final class PlayerViewController: UIViewController, UITableViewDataSource, UITab
                 relatedTableView.bottomAnchor.constraint(equalTo: bottomLayoutGuide.topAnchor)
             ]
         } else {
-            // Cầm dọc: Xếp tầng theo chiều dọc
             activeLayoutConstraints = [
                 playerContainer.topAnchor.constraint(equalTo: topLayoutGuide.bottomAnchor),
                 playerContainer.leadingAnchor.constraint(equalTo: view.leadingAnchor),
@@ -323,8 +348,8 @@ final class PlayerViewController: UIViewController, UITableViewDataSource, UITab
     }
 
     @objc private func appDidEnterBackground() {
+        if isUsingEmbedFallback { return }
         if isBackgroundAudioEnabled {
-            // Tách player khỏi AVPlayerViewController để iOS 10 không tự động pause video khi khóa màn hình
             playerViewController.player = nil
             player?.play()
         } else {
@@ -333,6 +358,7 @@ final class PlayerViewController: UIViewController, UITableViewDataSource, UITab
     }
 
     @objc private func appWillEnterForeground() {
+        if isUsingEmbedFallback { return }
         if playerViewController.player == nil {
             playerViewController.player = player
         }
@@ -381,121 +407,24 @@ final class PlayerViewController: UIViewController, UITableViewDataSource, UITab
 
                 self.parseStreamsAndPlay(detail: detail)
 
-            case .failure(let error):
-                let alert = UIAlertController(title: "Không thể phát video", message: error.localizedDescription, preferredStyle: .alert)
-                alert.addAction(UIAlertAction(title: "Đóng", style: .default, handler: { _ in
-                    self.dismiss(animated: true, completion: nil)
-                }))
-                self.present(alert, animated: true, completion: nil)
+            case .failure:
+                // Khi mọi máy chủ Invidious lỗi/chặn, chuyển sang nhúng YouTube trực tiếp
+                self.loadEmbedFallback(videoId: self.initialVideo.videoId)
             }
         }
     }
 
-    private func parseStreamsAndPlay(detail: VideoDetailResponse) {
-        streamMap.removeAll()
-
-        if let streams = detail.formatStreams {
-            for s in streams {
-                if let url = URL(string: s.url) {
-                    let label = (s.qualityLabel ?? s.quality ?? "").lowercased()
-                    if label.contains("360") {
-                        streamMap["360p"] = url
-                    } else if label.contains("720") {
-                        streamMap["720p"] = url
-                    } else if label.contains("1080") {
-                        streamMap["1080p"] = url
-                    }
-                }
-            }
-        }
-
-        if let hls = detail.hlsUrl, let hlsURL = URL(string: hls) {
-            if streamMap["1080p"] == nil { streamMap["1080p"] = hlsURL }
-            if streamMap["720p"] == nil { streamMap["720p"] = hlsURL }
-            if streamMap["360p"] == nil { streamMap["360p"] = hlsURL }
-        }
-
-        playStream(forQuality: selectedQuality)
-    }
-
-    private func playStream(forQuality quality: String) {
-        let targetURL = streamMap[quality]
-            ?? streamMap["720p"]
-            ?? streamMap["360p"]
-            ?? detail?.formatStreams?.compactMap({ URL(string: $0.url) }).first
-            ?? (detail?.hlsUrl != nil ? URL(string: detail!.hlsUrl!) : nil)
-
-        guard let url = targetURL else { return }
-
-        let currentTime = player?.currentTime() ?? .zero
-        let item = AVPlayerItem(url: url)
-        // Giới hạn buffer trên RAM để tránh crash memory trên iPad Air 1
-        item.preferredForwardBufferDuration = 15.0
-
-        if player == nil {
-            player = AVPlayer(playerItem: item)
-            playerViewController.player = player
-        } else {
-            player?.replaceCurrentItem(with: item)
-            if CMTimeGetSeconds(currentTime) > 1.0 {
-                player?.seek(to: currentTime)
-            }
-        }
-        player?.play()
-    }
-
-    // MARK: - Actions
-
-    @objc private func didTapClose() {
+    private func loadEmbedFallback(videoId: String) {
+        guard !videoId.isEmpty else { return }
+        isUsingEmbedFallback = true
         player?.pause()
-        dismiss(animated: true, completion: nil)
-    }
+        playerViewController.view.isHidden = true
+        webView.isHidden = false
 
-    @objc private func didSelectQualityButton(_ sender: UIButton) {
-        switch sender.tag {
-        case 360: selectedQuality = "360p"
-        case 720: selectedQuality = "720p"
-        case 1080: selectedQuality = "1080p"
-        default: break
-        }
-        updateControlButtonStyles()
-        playStream(forQuality: selectedQuality)
-    }
-
-    @objc private func didToggleBackgroundAudio() {
-        isBackgroundAudioEnabled.toggle()
-        updateControlButtonStyles()
-    }
-
-    @objc private func didTapSave() {
-        _ = InvidiousService.shared.toggleSaveVideo(initialVideo)
-        updateControlButtonStyles()
-    }
-
-    // MARK: - Related Videos UITableView
-
-    func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
-        return "Video đề xuất"
-    }
-
-    func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        return relatedVideos.count
-    }
-
-    func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        let cell = tableView.dequeueReusableCell(withIdentifier: RelatedVideoCell.reuseId, for: indexPath) as! RelatedVideoCell
-        cell.configure(with: relatedVideos[indexPath.row])
-        return cell
-    }
-
-    func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
-        let nextVideo = relatedVideos[indexPath.row]
-        InvidiousService.shared.addToHistory(nextVideo)
-        player?.pause()
-        let nextPlayer = PlayerViewController(video: nextVideo)
-        nextPlayer.modalPresentationStyle = .fullScreen
-        dismiss(animated: false) {
-            UIApplication.shared.keyWindow?.rootViewController?.present(nextPlayer, animated: true, completion: nil)
-        }
-    }
-}
+        let html = """
+        <!DOCTYPE html>
+        <html>
+        <head>
+        <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+        <style>
+            html, body { margin: 0; padding: 0; width: 100%; height: 100%; background-color: #000; overflo
