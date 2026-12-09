@@ -183,6 +183,7 @@ final class InvidiousService {
     private func requestJSON<T: Decodable>(pathAndQuery: String,
                                            instanceQueue: [String],
                                            lastError: Error? = nil,
+                                           cache: Bool = false,
                                            completion: @escaping (Result<T, Error>) -> Void) {
         guard let base = instanceQueue.first else {
             var message = "Tất cả máy chủ Invidious đều không phản hồi. Vui lòng đổi URL trong tab Bạn -> Cài đặt."
@@ -199,7 +200,7 @@ final class InvidiousService {
 
         guard let url = URL(string: base + pathAndQuery) else {
             let err = failure(base: base, reason: "URL không hợp lệ")
-            requestJSON(pathAndQuery: pathAndQuery, instanceQueue: remaining, lastError: err, completion: completion)
+            requestJSON(pathAndQuery: pathAndQuery, instanceQueue: remaining, lastError: err, cache: cache, completion: completion)
             return
         }
 
@@ -209,7 +210,7 @@ final class InvidiousService {
             func tryNext(_ reason: String) {
                 self.markFailure(base: base)
                 let err = self.failure(base: base, reason: reason)
-                self.requestJSON(pathAndQuery: pathAndQuery, instanceQueue: remaining, lastError: err, completion: completion)
+                self.requestJSON(pathAndQuery: pathAndQuery, instanceQueue: remaining, lastError: err, cache: cache, completion: completion)
             }
 
             if let error = error {
@@ -230,12 +231,32 @@ final class InvidiousService {
             do {
                 let decoded = try JSONDecoder().decode(T.self, from: data)
                 self.markSuccess(base: base)
+                if cache { self.writeCache(data, path: pathAndQuery) }
                 DispatchQueue.main.async { completion(.success(decoded)) }
             } catch {
                 tryNext("dữ liệu không đọc được (có thể instance đã tắt API)")
             }
         }
         task.resume()
+    }
+
+    // MARK: - Feed cache (hiện dữ liệu cũ ngay, làm mới ngầm)
+
+    private func cacheFileURL(for path: String) -> URL? {
+        guard let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { return nil }
+        let safe = path.unicodeScalars.map { CharacterSet.alphanumerics.contains($0) ? String($0) : "_" }.joined()
+        return dir.appendingPathComponent("tubea7_feed_" + String(safe.prefix(120)) + ".json")
+    }
+
+    private func writeCache(_ data: Data, path: String) {
+        guard let url = cacheFileURL(for: path) else { return }
+        try? data.write(to: url, options: .atomic)
+    }
+
+    private func readCache<T: Decodable>(path: String) -> T? {
+        guard let url = cacheFileURL(for: path),
+              let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode(T.self, from: data)
     }
 
     // MARK: - API Endpoints
@@ -245,7 +266,18 @@ final class InvidiousService {
         if let t = type, !t.isEmpty {
             path += "&type=" + InvidiousService.encodeQueryValue(t)
         }
-        requestJSON(pathAndQuery: path, instanceQueue: orderedInstances(), completion: completion)
+
+        // Có cache: hiện ngay, rồi làm mới ngầm. completion có thể được gọi 2 lần
+        // (lần 1 từ cache, lần 2 khi có dữ liệu mới). Lỗi mạng lúc làm mới thì bỏ qua.
+        if let cached: [VideoItem] = readCache(path: path), !cached.isEmpty {
+            DispatchQueue.main.async { completion(.success(cached)) }
+            requestJSON(pathAndQuery: path, instanceQueue: orderedInstances(), cache: true) { (result: Result<[VideoItem], Error>) in
+                if case .success = result { completion(result) }
+            }
+            return
+        }
+
+        requestJSON(pathAndQuery: path, instanceQueue: orderedInstances(), cache: true, completion: completion)
     }
 
     func searchVideos(query: String, sortBy: String = "relevance", type: String = "video",
